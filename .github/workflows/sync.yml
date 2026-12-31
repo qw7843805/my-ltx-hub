@@ -1,0 +1,123 @@
+name: 自动更新 Jasna-LTX 数据
+
+on:
+  # 只同步 LTX 资源：使用 liqman/ltx-catalogue 的每日全量快照做增量更新。
+  # 01:09 UTC 这轮排在 liqman 每日快照（通常 00:20–00:50 UTC）之后，其它轮次
+  # 每 6 小时巡检一次。新增条目必须有下载链接，并按资源指纹去重。
+  schedule:
+    - cron: '9 1,7,13,19 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ltx-daily-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - name: 设置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 展开目录数据
+        run: python -c "import gzip,shutil; shutil.copyfileobj(gzip.open('data/movies.json.gz','rb'), open('data/movies.json','wb'))"
+
+      - name: 同步 LTX 每日全量快照
+        run: python scripts/sync_ltx_catalogue.py
+
+      - name: 合并 LTX 镜像快照（只补缺失字段，新增资源去重）
+        continue-on-error: true
+        run: python scripts/merge_mirror_snapshots.py --budget 240
+
+      - name: 从 sukebei 补充 LTX 磁力链接并新增原站收录的 LTX 作品
+        continue-on-error: true
+        timeout-minutes: 8
+        env:
+          LTX_PROXY: ${{ secrets.LTX_PROXY }}
+        run: python scripts/sync_nyaa_ltx.py --budget 240 --orig-budget 120 --newest-pages 14 --workers 2
+
+      - name: 从 JavDB 补齐缺失元数据（仅既有作品，仅填空白字段）
+        continue-on-error: true
+        run: python scripts/fill_javdb_gaps.py --limit 100 --budget 240 --gap 1.0 --no-exact-search
+
+      - name: 从 JavBus 补齐缺失元数据（仅既有作品，仅填空白字段）
+        continue-on-error: true
+        timeout-minutes: 6
+        run: python scripts/fill_javbus_gaps.py --limit 120 --budget 200 --gap 0.8 --try-code-url --missing-ttl 7
+
+      - name: 从 SubtitleCat / JavFree 补齐字幕与长截图
+        continue-on-error: true
+        run: python scripts/backfill_subtitles_shots.py --subtitle-limit 40 --shot-limit 200 --budget 240
+
+      - name: 清理占位演员并重建演员字典
+        run: python scripts/clean_actors.py
+
+      - name: 规范有链标记（hasLink）
+        run: python scripts/normalize_link_flags.py
+
+      - name: 补全多资源列表（resources）
+        run: python scripts/normalize_resources.py
+
+      - name: 压缩目录数据
+        run: python -c "import gzip; raw=open('data/movies.json','rb').read(); open('data/movies.json.gz','wb').write(gzip.compress(raw,9))"
+
+      - name: 生成前端数据分片
+        run: python scripts/gen_chunks.py
+
+      - name: 刷新详情页索引
+        run: python scripts/gen_code_index.py
+
+      - name: 生成 RSS 订阅源
+        run: python scripts/gen_rss.py
+
+      - name: 构建原版 SSR/加密 API 运行时目录
+        run: python scripts/build_catalog.py
+
+      - name: 质量审计（全部有链/无重复/无坏题材/无占位封面）
+        run: python scripts/audit_catalog.py
+
+      - name: 公开资源脱敏审计（禁止链接泄漏与未授权静态文件）
+        run: python scripts/audit_public_assets.py
+
+      - name: 检查是否有变更
+        id: verify
+        run: |
+          git add data/movies.json data/movies.json.gz data/chunks data/movies-manifest.json data/code-index.json data/catalog.json data/mirror-sources-state.json data/javdb-gap-cache.json data/javbus-gap-cache.json data/subtitle-checked.json data/nyaa-ltx-cache.json rss.xml
+          if git diff --cached --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "没有需要更新的 LTX 数据"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "检测到 LTX 目录变更"
+            git diff --cached --stat
+          fi
+
+      - name: 提交并推送
+        if: steps.verify.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: 同步 LTX 目录快照 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          for i in 1 2 3 4 5; do
+            if git push; then
+              echo "推送成功"
+              exit 0
+            fi
+            echo "push 被拒，rebase 后重试（第 $i 次）"
+            git pull --rebase --autostash origin main || true
+            sleep $((i * 3))
+          done
+          echo "多次重试仍无法推送"
+          exit 1

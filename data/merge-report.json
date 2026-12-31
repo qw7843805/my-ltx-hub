@@ -1,0 +1,56 @@
+{
+  "generated_at": "2026-12-26T17:11:01.000Z",
+  "merged_into": "msinc1228/my-ltx-hub",
+  "sources": [
+    {
+      "repo": "LargeFace/jasna-ltx",
+      "url": "https://github.com/LargeFace/jasna-ltx",
+      "commit": "8892914a0683e2adab1243f9eccad340adbc9389",
+      "file": "data/movies.json",
+      "data_updated_at": "2026-12-26T13:45:06.206Z",
+      "items": 10945,
+      "role": "main extra catalogue",
+      "note": "qun950303/jasna-ltx and silent1214/jasna-ltx-mirror snapshots are subsets of this data."
+    },
+    {
+      "repo": "liqman/ltx-catalogue",
+      "url": "https://github.com/liqman/ltx-catalogue",
+      "commit": "2d5fc2e894ea8e57342a25aa450f334d095274dc",
+      "file": "data/ltx_catalogue.csv",
+      "rows": 11259,
+      "license": "MIT",
+      "role": "daily full catalogue snapshot",
+      "data_source": "https://ltxlib.dpdns.org/"
+    },
+    {
+      "repo": "jiangfenggang/my-ltx-site",
+      "url": "https://github.com/jiangfenggang/my-ltx-site",
+      "commit": "24b99965b63429cb34c944a515a9a6cb82e0299c",
+      "file": "data/movies.json",
+      "data_updated_at": "2026-12-26T16:52:12.000Z",
+      "items": 5521,
+      "role": "same-family replica (only its 42 extra pending codes were added)"
+    }
+  ],
+  "merge_rules": {
+    "overlap": "keep ours, but pending = ours.pending AND largeface.pending; links/pending_links are unioned; empty shot/subtitle/cover fields filled from LargeFace",
+    "largeface_only": "appended as-is; cover/shot routed via /api/img",
+    "csv_only": "appended as confirmed; no genres/shot/subtitle available in CSV",
+    "jiang_only": "appended as pending items"
+  },
+  "summary": {
+    "total": 12299,
+    "confirmed": 10645,
+    "pending": 1654,
+    "no_links": 883,
+    "overlap": 4686,
+    "large_only": 6259,
+    "csv_only": 471,
+    "jiang_only": 42
+  },
+  "confirmation_changes": {
+    "ours_pending_to_confirmed_on_overlap": 1116,
+    "overlap_without_links_that_gained_links": 1000
+  },
+  "sha256": "cab48993c0b86c97ff7ebcc646eab05d8eef9d64bf15b8724bb2565cdf96b707"
+}

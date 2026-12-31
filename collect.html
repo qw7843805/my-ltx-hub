@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>LTX snapshot collector</title>
+<style>body{background:#111;color:#ddd;font:14px/1.6 system-ui;padding:32px}code{color:#8f8}</style>
+</head>
+<body>
+<h1>LTX snapshot collector</h1>
+<p>This temporary page receives one postMessage from the original site and stores the uploaded snapshot in KV. It is removed after the one-off mirror.</p>
+<p id="status">waiting for message...</p>
+<script>
+(function () {
+  var status = document.getElementById('status');
+  window.addEventListener('message', async function (ev) {
+    if (ev.origin !== 'https://ltxlib.dpdns.org') return;
+    try {
+      status.textContent = 'got message, ' + String(ev.data && ev.data.length) + ' chars; uploading...';
+      var r = await fetch('/api/ingestx?key=ltxsnap-20261228-9f3a81', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: ev.data });
+      var t = await r.text();
+      status.textContent = 'upload ' + r.status + ' ' + t.slice(0, 300);
+      document.title = 'UPLOADED ' + r.status + ' ' + String(ev.data && ev.data.length);
+    } catch (e) {
+      status.textContent = 'ERR ' + e;
+      document.title = 'UPLOAD ERR ' + e;
+    }
+  });
+  document.title = 'COLLECT READY';
+})();
+</script>
+</body>
+</html>
