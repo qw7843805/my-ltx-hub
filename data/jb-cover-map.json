@@ -1,6 +1,6 @@
 {
- "updated": "2026-12-31T00:32:46Z",
- "count": 926,
+ "updated": "2027-01-01T00:49:55Z",
+ "count": 930,
  "map": {
   "107SENN-019": "https://c0.jdbstatic.com/covers/zz/Zzv8v.jpg",
   "116SHH-026": "https://c0.jdbstatic.com/covers/qp/qpBDN.jpg",
@@ -1080,6 +1080,10 @@
   "SSNI-270": "https://cdn.up-timely.com/image/2/content/10978/ssni270-pl.jpg",
   "200GANA-3501": "https://image.mgstage.com/images/nanpatv/200gana/3501/pb_e_200gana-3501.jpg",
   "200GANA-3498": "https://image.mgstage.com/images/nanpatv/200gana/3498/pb_e_200gana-3498.jpg",
-  "328HMDNV-972": "https://image.mgstage.com/images/hamedori2nd/328hmdnv/972/pb_e_328hmdnv-972.jpg"
+  "328HMDNV-972": "https://image.mgstage.com/images/hamedori2nd/328hmdnv/972/pb_e_328hmdnv-972.jpg",
+  "259LUXU-810": "https://image.mgstage.com/images/luxutv/259luxu/810/pb_e_259luxu-810.jpg",
+  "SNIS-384": "https://cdn.up-timely.com/image/2/content/9267/snis384-pl.jpg",
+  "SNIS-730": "https://cdn.up-timely.com/image/2/content/9574/snis730-pl.jpg",
+  "259LUXU-1277": "https://image.mgstage.com/images/luxutv/259luxu/1277/pb_e_259luxu-1277.jpg"
  }
 }
