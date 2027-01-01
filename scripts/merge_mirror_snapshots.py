@@ -35,6 +35,8 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
+from actor_utils import clean_actors
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data", "movies.json")
 STATE = os.path.join(ROOT, "data", "mirror-sources-state.json")
@@ -253,7 +255,7 @@ def fill_existing(it, src, stats, genre_rev):
         changed = True
     for key in ("title", "title_zh", "date", "maker", "director", "url", "subtitle"):
         put(key, src.get(key))
-    put("actors", src.get("actors") if isinstance(src.get("actors"), list) and src.get("actors") else None)
+        put("actors", clean_actors(src.get("actors")) if isinstance(src.get("actors"), list) and src.get("actors") else None)
     put("genres", normalize_genres(src.get("genres"), genre_rev) if isinstance(src.get("genres"), list) else None)
     put("cover", src.get("cover"))
     put("shot", src.get("shot"))

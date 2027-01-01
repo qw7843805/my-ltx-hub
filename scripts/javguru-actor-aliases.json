@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "description": "Curated JavGuru actress-slug to Japanese-name overrides. Entries are manually verified canonical Japanese stage names; they may refer to an existing local actress or add a verified performer when no local match exists. Used only when profile aliases have no local match.",
+  "overrides": {
+    "moriyama-akari": {
+      "name": "森山あかり",
+      "note": "JavGuru romanised slug matches the existing local actress 森山あかり; local catalogue has this performer."
+    },
+    "kiyono-miyori": {
+      "name": "清乃みより",
+      "note": "JavGuru romanised slug matches the existing local actress 清乃みより (also romanised Seino Miyori); local catalogue has this performer."
+    },
+    "hazuki-mayu": {
+      "name": "葉月まゆ",
+      "note": "JavGuru romanised slug matches the existing local actress 葉月まゆ; local catalogue has this performer."
+    },
+    "nanami-hina": {
+      "name": "七海ひな",
+      "note": "Manually verified canonical Japanese stage name for Nanami Hina; no exact local match existed."
+    },
+    "akamaru-ruruna": {
+      "name": "赤丸るるな",
+      "note": "Manually verified canonical Japanese stage name for Akamaru Ruruna; no exact local match existed."
+    },
+    "ishida-miku": {
+      "name": "石田美久",
+      "note": "Manually verified as 石田美久 (Miku Ishida) via AV performer name sources; no exact local match existed."
+    },
+    "azusa-marino": {
+      "name": "梓まりの",
+      "note": "Manually checked against the JavGuru profile: 梓まりの is the primary Japanese name corresponding to Azusa Marino (小倉あこ is a secondary alias). No local match existed."
+    },
+    "kitano-iori": {
+      "name": "北乃衣織",
+      "note": "Manually verified as 北乃衣織 (Kitano Iori); this performer already exists in the local actor dictionary."
+    },
+    "kiyomiya-nanaha": {
+      "name": "清宮ななは",
+      "note": "Manually verified as 清宮ななは (Kiyomiya Nanaha) via AV performer name sources; no exact local match existed."
+    },
+    "shiratani-aoi": {
+      "name": "白谷葵",
+      "note": "Manually verified as 白谷葵 (Shiratani Aoi) via AV performer profile sources; no exact local match existed."
+    },
+    "kurusu-yuri": {
+      "name": "来栖ユリ",
+      "note": "Manually verified as 来栖ユリ (Kurusu Yuri) via AV performer profile sources; no exact local match existed."
+    }
+  }
+}

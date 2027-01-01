@@ -58,7 +58,11 @@ TRACKERS = [
 ]
 LTX_RE = re.compile(r"(?i)(?<![a-z0-9])ltx(?![a-z0-9])")
 ROW_RE = re.compile(r'<tr[^>]*class="(?:default|success|danger|warning)"[^>]*>(.*?)</tr>', re.S)
-TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z0-9]{2,9})-(\d{2,6})(?![0-9A-Za-z])")
+# Nyaa LTX titles contain regular 2+ character studio prefixes, plus a small
+# number of one-letter series such as "C-3000".  Keep the one-letter option
+# allow-listed so short fragments in prose are not mistaken for work codes.
+ONE_LETTER_CODE_PREFIXES = {"C"}
+TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])([A-Za-z0-9]{2,9}|[A-Za-z])-(\d{2,6})(?![0-9A-Za-z])")
 FC2_RE = re.compile(r"(?i)FC2[-_ ]?(?:PPV[-_ ]?)?(\d{5,8})")
 SIZE_RE = re.compile(r"^([\d.]+)\s*(TiB|GiB|MiB|KiB|Bytes)$")
 ORIG_FIELDS = [
@@ -98,7 +102,10 @@ def extract_codes(title: str) -> dict:
                 cur.append(f)
 
     for m in TOKEN_RE.finditer(title or ""):
-        add(m.group(1), m.group(2))
+        prefix = m.group(1)
+        if len(prefix) == 1 and prefix.upper() not in ONE_LETTER_CODE_PREFIXES:
+            continue
+        add(prefix, m.group(2))
     for m in FC2_RE.finditer(title or ""):
         key = "FC2-PPV-" + m.group(1)
         cur = out.setdefault(key, [])

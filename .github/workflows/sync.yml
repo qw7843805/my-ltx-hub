@@ -57,6 +57,19 @@ jobs:
         timeout-minutes: 6
         run: python scripts/fill_javbus_gaps.py --limit 120 --budget 200 --gap 0.8 --try-code-url --missing-ttl 7
 
+      - name: 从 JavTrailers 补齐缺失元数据（仅既有作品，仅填空白字段）
+        continue-on-error: true
+        timeout-minutes: 6
+        run: python scripts/fill_javtrailers_gaps.py --limit 60 --budget 180 --gap 0.8 --missing-ttl 7
+
+      - name: 清理占位演员（JavGuru 补全前）
+        run: python scripts/clean_actors.py
+
+      - name: 从 JavGuru 补齐缺失演员（仅既有作品，仅填空白字段）
+        continue-on-error: true
+        timeout-minutes: 8
+        run: python scripts/fill_javguru_gaps.py --limit 12 --budget 240 --gap 4.5 --missing-ttl 7
+
       - name: 从 SubtitleCat / JavFree 补齐字幕与长截图
         continue-on-error: true
         run: python scripts/backfill_subtitles_shots.py --subtitle-limit 40 --shot-limit 200 --budget 240
@@ -94,7 +107,7 @@ jobs:
       - name: 检查是否有变更
         id: verify
         run: |
-          git add data/movies.json data/movies.json.gz data/chunks data/movies-manifest.json data/code-index.json data/catalog.json data/mirror-sources-state.json data/javdb-gap-cache.json data/javbus-gap-cache.json data/subtitle-checked.json data/nyaa-ltx-cache.json rss.xml
+          git add data/movies.json data/movies.json.gz data/chunks data/movies-manifest.json data/code-index.json data/catalog.json data/mirror-sources-state.json data/javdb-gap-cache.json data/javbus-gap-cache.json data/javtrailers-gap-cache.json data/javguru-gap-cache.json data/subtitle-checked.json data/nyaa-ltx-cache.json rss.xml
           if git diff --cached --quiet; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "没有需要更新的 LTX 数据"
