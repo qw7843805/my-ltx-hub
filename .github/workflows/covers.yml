@@ -29,15 +29,23 @@ jobs:
       - name: 抓取缺失的官方干净封面
         run: python scripts/fetch_covers.py --missing
 
-      - name: 提交并推送封面映射
+      - name: 检查是否有封面变更
+        id: verify
         run: |
-          if git diff --quiet -- data/jb-cover-map.json; then
-            echo "没有新增封面，跳过提交"
-            exit 0
+          git add data/jb-cover-map.json data/cover-seeds.json
+          if git diff --cached --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "没有新增封面"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff --cached --stat
           fi
+
+      - name: 提交并推送封面映射
+        if: steps.verify.outputs.changed == 'true'
+        run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/jb-cover-map.json data/cover-seeds.json
           git commit -m "chore: 自动补全官方封面 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           for i in 1 2 3 4 5; do
             if git push; then echo "推送成功"; exit 0; fi
@@ -46,3 +54,10 @@ jobs:
             sleep $((i * 3))
           done
           echo "多次重试仍无法推送"; exit 1
+
+      - name: 直传发布到 Cloudflare Pages
+        if: steps.verify.outputs.changed == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: f0005f0cb2f00abd868297fbd1d1d520
+        run: npx -y wrangler@4.177.0 pages deploy . --project-name=msinc-ltx-hub --branch=main --commit-dirty=true

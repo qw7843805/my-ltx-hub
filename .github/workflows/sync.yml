@@ -134,3 +134,11 @@ jobs:
           done
           echo "多次重试仍无法推送"
           exit 1
+
+      - name: 直传发布到 Cloudflare Pages
+        # 不依赖 CF Git 集成构建（避免免费版构建队列反复卡 queued），由本 workflow 直接上传最新产物。
+        if: steps.verify.outputs.changed == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: f0005f0cb2f00abd868297fbd1d1d520
+        run: npx -y wrangler@4.177.0 pages deploy . --project-name=msinc-ltx-hub --branch=main --commit-dirty=true
