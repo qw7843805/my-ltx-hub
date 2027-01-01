@@ -168,10 +168,10 @@ function head(opts) {
 <meta name="ltx-app" content="ltx-115">
 <style>${CRITICAL_CSS}</style>
 ${THEME_SCRIPT}
-  <script type="module" crossorigin src="/assets/index-CsqDEksL.js"></script>
-  <link rel="modulepreload" crossorigin href="/assets/core-CAZ9oN9l.js">
+  <script type="module" crossorigin src="/assets/index-DGXevK-6.js"></script>
+  <link rel="modulepreload" crossorigin href="/assets/core-BRlCxDfQ.js">
   <link rel="stylesheet" crossorigin href="/assets/core-DQBHx4KA.css">
-  <link rel="stylesheet" crossorigin href="/assets/index-BwrzRhJJ.css">
+  <link rel="stylesheet" crossorigin href="/assets/index-B9R3pOug.css">
 <style id="ltx-ssr-css">${ssrCss}</style>
 </head>
 <body>

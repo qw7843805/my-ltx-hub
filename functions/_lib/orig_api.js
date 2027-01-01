@@ -34,6 +34,23 @@ const SESSION_MEM = new Map();
 const SESSION_CACHE = new Map();
 const CATALOG_RESPONSE_MODES = ['page', 'similar', 'downloadedCount'];
 
+// Active site announcement, mirroring the original /api/announcement payload.
+// Keep the five translations and timestamps intact: the frontend keys its
+// dismissal state on `${id}:${updated_at || published_at}`.
+const ACTIVE_ANNOUNCEMENT = {
+  id: 1,
+  content: '为维护公平有序的平台环境，保障内容与评分的真实可靠，平台将持续检测恶意刷分、恶意提交与恶意反馈行为，一经核实，将对违规用户采取功能限制及拉黑处置，请共同遵守使用规范，感谢理解与支持；已被拉黑的用户，如有误判，请在建议反馈里说明情况申请解封',
+  translations: {
+    en: 'To maintain a fair and orderly platform environment and ensure the authenticity of content and ratings, we will continuously detect malicious behavior and restrict or ban violators upon verification. Please follow the usage guidelines and thank you for your understanding and support. If you have been banned by mistake, please explain the situation in the feedback section to appeal for unban.',
+    ja: '公正で秩序のあるプラットフォーム環境を維持し、コンテンツや評価の真実性を確保するために、悪意のある行動を継続して検知します。検証後、違反者は機能制限またはブロック処置を受けます。使用規範に従ってください。理解とサポートありがとうございます。誤判によるブロックの場合、フィードバックセクションで状況を説明して解除申請してください。',
+    ko: '공정하고 질서있는 플랫폼 환경을 유지하고 콘텐츠 및 평가의 진실성을 보장하기 위해 악의적인 행동을 지속적으로 검출합니다. 검증 후 위반자는 기능 제한 또는 블랙리스트 조치를 받게 됩니다. 사용 규약을 준수해 주시기 바랍니다. 이해와 지원 감사합니다. 오류로 인한 블랙리스트의 경우 피드백 섹션에서 상황을 설명하여 해제申请해 주시기 바랍니다.',
+    'zh-CN': '为维护公平有序的平台环境，保障内容与评分的真实可靠，平台将持续检测恶意刷分、恶意提交与恶意反馈行为，一经核实，将对违规用户采取功能限制及拉黑处置，请共同遵守使用规范，感谢理解与支持；已被拉黑的用户，如有误判，请在建议反馈里说明情况申请解封',
+    'zh-TW': '為維護公平有序的平台環境，保障內容與評分的真實可靠，平台將持續偵測惡意刷分、惡意提交與惡意反饋行為，一經核實，將對違規用戶採取功能限制及拉黑處置，请共同遵守使用規範，感謝理解與支持；已被拉黑的用戶，如有誤判，请在建議反饋里說明情況申請解封',
+  },
+  published_at: 1798722061569,
+  updated_at: 1798723053833,
+};
+
 // Cloudflare KV rejects writes to the same key more than once per second with
 // HTTP 429.  Contribution updates and rapid like/unlike actions touch a shared
 // user, comment or list key, so retry those writes with a short backoff instead
@@ -147,6 +164,7 @@ export async function claimResources(request, env, body) {
   const claimUser = claimAuth ? claimAuth.user : null;
   const qstate = await readQuotaState(request, env, claimUser);
   const claimed = qstate.codes.slice();
+  const fundedBonusCodes = qstate.bonusCodes.slice();
   const claimedSet = new Set(claimed);
   const results = [];
   const newCodes = [];
@@ -206,11 +224,23 @@ export async function claimResources(request, env, body) {
     }
   }
 
-  const quotaBefore = quotaPublic(qstate, claimed.length);
+  const dailyUsedBefore = claimed.length - fundedBonusCodes.length;
+  const quotaBefore = quotaPublic(qstate, dailyUsedBefore);
   // A batch is all-or-nothing for the daily quota.  The original client throws
   // away all results when the response is 429, so partially counting a batch
   // that never delivered its links would silently burn the user's allowance.
-  if (qstate.limit !== null && claimed.length + newCodes.length > qstate.limit) {
+  const dailyRemaining = qstate.limit === null
+    ? newCodes.length
+    : Math.max(0, qstate.limit - dailyUsedBefore);
+  const bonusNeeded = qstate.limit === null
+    ? 0
+    : Math.max(0, newCodes.length - dailyRemaining);
+  const bonusRemaining = Math.max(
+    0,
+    (Math.max(0, Number(qstate.monthlyBonus.limit) || 0)) -
+      Math.max(0, Number(qstate.monthlyBonus.used) || 0)
+  );
+  if (bonusNeeded > bonusRemaining) {
     return {
       status: 429,
       data: {
@@ -224,9 +254,41 @@ export async function claimResources(request, env, body) {
 
   const newlyClaimed = newCodes;
   const nextClaimed = claimed.concat(newlyClaimed);
+  const newlyBonusCodes = qstate.limit === null
+    ? []
+    : newCodes.slice(newCodes.length - bonusNeeded);
+  const nextBonusCodes = fundedBonusCodes.concat(newlyBonusCodes);
+  const nextMonthlyBonus = bonusNeeded > 0
+    ? Object.assign({}, qstate.monthlyBonus, {
+        used: (Number(qstate.monthlyBonus.used) || 0) + bonusNeeded,
+      })
+    : qstate.monthlyBonus;
   if (newlyClaimed.length && KV) {
     try {
-      await kvPut(KV, qstate.key, JSON.stringify(nextClaimed), { expirationTtl: 172800 });
+      await kvPut(
+        KV,
+        qstate.key,
+        JSON.stringify({ codes: nextClaimed, bonusCodes: nextBonusCodes }),
+        { expirationTtl: 172800 }
+      );
+      if (bonusNeeded > 0) {
+        try {
+          await writeMonthlyBonusState(env, qstate.uid, nextMonthlyBonus);
+        } catch (_) {
+          try {
+            await kvPut(
+              KV,
+              qstate.key,
+              JSON.stringify({ codes: claimed, bonusCodes: fundedBonusCodes }),
+              { expirationTtl: 172800 }
+            );
+          } catch (_) {}
+          return {
+            status: 503,
+            data: { error: '服务暂不可用，请稍后重试', reason: 'storage', quota: quotaBefore },
+          };
+        }
+      }
     } catch (_) {
       // Never hand out links when the quota could not be recorded.
       return {
@@ -235,7 +297,17 @@ export async function claimResources(request, env, body) {
       };
     }
   }
-  const quota = quotaPublic(qstate, nextClaimed.length);
+  if (claimUser && claimUser.uid && newlyClaimed.length) {
+    await recordClaimHistory(env, claimUser.uid, newlyClaimed, qstate.day);
+  }
+  const quota = quotaPublic(
+    Object.assign({}, qstate, {
+      codes: nextClaimed,
+      bonusCodes: nextBonusCodes,
+      monthlyBonus: nextMonthlyBonus,
+    }),
+    nextClaimed.length - nextBonusCodes.length
+  );
   const releaseToken = newlyClaimed.length
     ? await makeReleaseToken(request, qstate.day, newlyClaimed, claimUser)
     : '';
@@ -791,6 +863,48 @@ function newFeedbackRecordId() {
   return Date.now() * 1000 + n;
 }
 
+const COMMENT_DAILY_SCORE_MAX = 5;
+const COMMENT_RATE_WINDOW_MS = 10 * 60 * 1000;
+const COMMENT_RATE_MAX = 20;
+const COMMENT_PER_ITEM_DAILY_MAX = 5;
+const COMMENT_LIKE_IP_DAILY_MAX = 200;
+
+function commentEnvInt(env, name, fallback) {
+  const n = Number(env && env[name]);
+  return Number.isFinite(n) && n > 0 ? Math.max(1, Math.floor(n)) : fallback;
+}
+
+function commentWriteOriginOk(request, url) {
+  let origin = '';
+  try {
+    origin = String(request && request.headers ? request.headers.get('Origin') || '' : '').trim();
+  } catch (_) {
+    return true;
+  }
+  if (!origin) return true;
+  try {
+    const o = new URL(origin);
+    const u = url && url.hostname ? url : new URL(String(url));
+    return String(o.hostname || '').toLowerCase() === String(u.hostname || '').toLowerCase();
+  } catch (_) {
+    return false;
+  }
+}
+
+function commentActorKey(accountUid, client) {
+  return accountUid ? 'u:' + accountUid : 'c:' + String(client || 'anon');
+}
+
+function commentAuthorMatches(v, accountUid, client) {
+  if (accountUid) return String(v.authorUid || '') === accountUid;
+  return !v.authorUid && String(v.client || '') === String(client || 'anon');
+}
+
+async function commentBodyScoreKey(text) {
+  const normalized = String(text || '').trim().replace(/\s+/g, ' ');
+  return sha256b64(normalized);
+}
+
 async function claimCommentScoreSlot(env, item) {
   const KV = env && env.LTX_KV;
   if (!KV || !item || !item.authorUid || !item.code) return false;
@@ -798,9 +912,12 @@ async function claimCommentScoreSlot(env, item) {
   let ledger = await KV.get(key, 'json');
   if (!ledger || typeof ledger !== 'object') ledger = {};
   if (!ledger.works || typeof ledger.works !== 'object') ledger.works = {};
+  if (!ledger.texts || typeof ledger.texts !== 'object') ledger.texts = {};
+  const textKey = await commentBodyScoreKey(item.body);
   if (ledger.works[item.code] === item.id) return true;
-  if (ledger.works[item.code] || (Number(ledger.count) || 0) >= 10) return false;
+  if (ledger.works[item.code] || (Number(ledger.count) || 0) >= COMMENT_DAILY_SCORE_MAX || ledger.texts[textKey]) return false;
   ledger.works[item.code] = item.id;
+  ledger.texts[textKey] = item.id;
   ledger.count = (Number(ledger.count) || 0) + 1;
   await kvPut(KV, key, JSON.stringify(ledger));
   return true;
@@ -813,8 +930,12 @@ async function releaseCommentScoreSlot(env, item) {
   const ledger = await KV.get(key, 'json');
   if (!ledger || !ledger.works || ledger.works[item.code] !== item.id) return;
   delete ledger.works[item.code];
+  if (ledger.texts && typeof ledger.texts === 'object') {
+    const textKey = await commentBodyScoreKey(item.body);
+    if (ledger.texts[textKey] === item.id) delete ledger.texts[textKey];
+  }
   ledger.count = Math.max(0, (Number(ledger.count) || 0) - 1);
-  if (!ledger.count && !Object.keys(ledger.works).length) await KV.delete(key);
+  if (!ledger.count && !Object.keys(ledger.works).length && !(ledger.texts && Object.keys(ledger.texts).length)) await KV.delete(key);
   else await kvPut(KV, key, JSON.stringify(ledger));
 }
 
@@ -853,6 +974,14 @@ async function handleComments(method, url, request, env, body) {
   } catch (_) {}
   const account = authNow && authNow.user ? authNow.user : null;
   const accountUid = account ? account.uid : '';
+  const commentWrite = method === 'POST' && (
+    url.pathname === '/api/comments' ||
+    url.pathname === '/api/comments/like' ||
+    url.pathname === '/api/comments/remove'
+  );
+  if (commentWrite && !commentWriteOriginOk(request, url)) {
+    return { status: 403, data: { error: '页面已过期，请刷新', reason: 'origin' } };
+  }
   if (url.pathname === '/api/comments' && method === 'GET') {
     const code = commentCode(url.searchParams.get('code') || url.searchParams.get('movie') || '');
     const client = str(url.searchParams.get('client'), 128);
@@ -905,7 +1034,57 @@ async function handleComments(method, url, request, env, body) {
       const left = 60000 - (Date.now() - Number(last));
       if (left > 0) return { status: 429, data: { reason: 'cooldown', retryAfter: Math.ceil(left / 1000) } };
     }
-    const id = Date.now();
+    const now = Date.now();
+    const dayInfo = quotaDayInfo(now);
+    const actorKey = commentActorKey(accountUid, client);
+    const rateMax = commentEnvInt(env, 'COMMENT_RATE_MAX', COMMENT_RATE_MAX);
+    const rateKey = 'crate:' + actorKey;
+    let rateRecent = [];
+    try {
+      const rawRate = await KV.get(rateKey, 'json');
+      if (Array.isArray(rawRate)) {
+        rateRecent = rawRate
+          .map(Number)
+          .filter((t) => Number.isFinite(t) && t <= now && now - t < COMMENT_RATE_WINDOW_MS)
+          .sort((a, b) => a - b);
+      }
+    } catch (_) {}
+    if (rateRecent.length >= rateMax) {
+      const oldest = rateRecent[rateRecent.length - rateMax];
+      return {
+        status: 429,
+        data: {
+          error: '操作频繁，请稍后重试',
+          reason: 'rate',
+          retryAfter: Math.max(1, Math.ceil((oldest + COMMENT_RATE_WINDOW_MS - now) / 1000)),
+        },
+      };
+    }
+    let existingComments = [];
+    try {
+      existingComments = await listItems(KV, 'comment:' + code + ':');
+    } catch (_) {}
+    const normalizedText = text.replace(/\s+/g, ' ');
+    let sameWorkToday = 0;
+    for (const v of existingComments) {
+      if (!commentAuthorMatches(v, accountUid, client)) continue;
+      if (String(v.body || '').trim().replace(/\s+/g, ' ') === normalizedText) {
+        return { status: 409, data: { error: '请勿重复发表', reason: 'dup' } };
+      }
+      if (commentScoreDay(v.created_at) === dayInfo.day) sameWorkToday++;
+    }
+    const perItemMax = commentEnvInt(env, 'COMMENT_PER_ITEM_DAILY_MAX', COMMENT_PER_ITEM_DAILY_MAX);
+    if (sameWorkToday >= perItemMax) {
+      return {
+        status: 429,
+        data: {
+          error: '该作品今日评论已达上限',
+          reason: 'perItem',
+          retryAfter: Math.max(1, Math.ceil((dayInfo.resetAt - now) / 1000)),
+        },
+      };
+    }
+    const id = now;
     const item = {
       id,
       uid: account ? account.uid : commentUid(client),
@@ -919,7 +1098,7 @@ async function handleComments(method, url, request, env, body) {
       scoredLikers: [],
       likes: 0,
       baseScored: false,
-      created_at: Date.now(),
+      created_at: now,
     };
     let authorView = account;
     if (account && commentBodyLength(text) >= 15) {
@@ -945,12 +1124,24 @@ async function handleComments(method, url, request, env, body) {
     await kvPut(KV, 'comment:' + code + ':' + id, JSON.stringify(item));
     await kvPut(KV, 'idx:comment:' + id, 'comment:' + code + ':' + id);
     await kvPut(KV, 'cooldown:' + client, String(Date.now()), { expirationTtl: 120 });
+    try {
+      const recent = rateRecent.concat([now]).slice(-rateMax);
+      await kvPut(KV, rateKey, JSON.stringify(recent), { expirationTtl: 900 });
+    } catch (_) {}
+    try {
+      const perItemKey = 'cpdi:' + actorKey + ':' + dayInfo.day + ':' + code;
+      const used = Number(await KV.get(perItemKey)) || 0;
+      await kvPut(KV, perItemKey, String(used + 1), { expirationTtl: 172800 });
+    } catch (_) {}
     return { status: 200, data: commentPublic(item, client, accountUid, authorView) };
   }
   if (url.pathname === '/api/comments/like' && method === 'POST') {
     const b = body || {};
     const id = String(b.id == null ? '' : b.id).trim();
     const client = str(b.client, 128) || 'anon';
+    const likeDayInfo = quotaDayInfo(Date.now());
+    const likeIpKey = 'clikeip:' + clientIpOf(request) + ':' + likeDayInfo.day;
+    const likeIpMax = commentEnvInt(env, 'COMMENT_LIKE_IP_DAILY_MAX', COMMENT_LIKE_IP_DAILY_MAX);
     if (!/^[0-9]{1,20}$/.test(id)) return { status: 400, data: { error: '评论 ID 无效', reason: 'id' } };
     if (!KV) return { status: 200, data: { id: Number(id), likes: 0, liked: !!b.like } };
     const fullKey = await KV.get('idx:comment:' + id);
@@ -995,6 +1186,20 @@ async function handleComments(method, url, request, env, body) {
         }
       }
     }
+    let likeIpUsed = 0;
+    if (added) {
+      try { likeIpUsed = Number(await KV.get(likeIpKey)) || 0; } catch (_) {}
+      if (likeIpUsed >= likeIpMax) {
+        return {
+          status: 429,
+          data: {
+            error: '当前网络点赞已达上限',
+            reason: 'likeIp',
+            retryAfter: Math.max(1, Math.ceil((likeDayInfo.resetAt - Date.now()) / 1000)),
+          },
+        };
+      }
+    }
     if (added && authorUid && commentBodyLength(item.body) >= 15 && scored.length < 100) {
       const newKey = accountKey || clientKey;
       if (liked.indexOf(newKey) !== -1 && scored.indexOf(newKey) === -1) {
@@ -1010,7 +1215,37 @@ async function handleComments(method, url, request, env, body) {
     item.scoredLikers = scored;
     item.likes = liked.length;
     await kvPut(KV, fullKey, JSON.stringify(item));
+    if (added) {
+      try { await kvPut(KV, likeIpKey, String(likeIpUsed + 1), { expirationTtl: 172800 }); } catch (_) {}
+    }
     return { status: 200, data: { id: item.id, likes: item.likes, liked: commentHasLiked(liked, client, accountUid) } };
+  }
+  if (url.pathname === '/api/comments/remove' && method === 'POST') {
+    const b = body || {};
+    const id = String(b.id == null ? '' : b.id).trim();
+    const client = str(b.client, 128) || 'anon';
+    if (!/^[0-9]{1,20}$/.test(id)) return { status: 400, data: { error: '评论 ID 无效', reason: 'id' } };
+    if (!KV) return { status: 404, data: { error: '评论不存在或已删除', reason: 'gone' } };
+    const idxKey = 'idx:comment:' + id;
+    const fullKey = await KV.get(idxKey);
+    if (!fullKey) return { status: 404, data: { error: '评论不存在或已删除', reason: 'gone' } };
+    const item = await KV.get(fullKey, 'json');
+    if (!item) return { status: 404, data: { error: '评论不存在或已删除', reason: 'gone' } };
+    const authorUid = String(item.authorUid || '');
+    const ownByAccount = !!(accountUid && authorUid && authorUid === accountUid);
+    const ownByClient = !!(!authorUid && item.client && item.client === client);
+    if (!ownByAccount && !ownByClient) {
+      return { status: 403, data: { error: '只能删除自己的评论', reason: 'forbidden' } };
+    }
+    if (authorUid) {
+      const scored = normalizeCommentLikers(item.scoredLikers);
+      const base = item.baseScored ? 1 : 0;
+      if (base || scored.length) await adjustCommentAuthorScore(env, authorUid, -(base + scored.length * 0.5));
+      await releaseCommentScoreSlot(env, item);
+    }
+    await KV.delete(fullKey);
+    await KV.delete(idxKey);
+    return { status: 200, data: { ok: true, deleted: true, id: item.id } };
   }
   if (url.pathname === '/api/comments/delete' && method === 'POST') {
     const b = body || {};
@@ -1044,6 +1279,7 @@ async function handleComments(method, url, request, env, body) {
 
 const SUBMISSIONS_MAX_LINES = 200;
 const SUBMISSIONS_MAX_LINK = 2000;
+const SUBMISSIONS_MIN_BYTES = 2 * 1024 * 1024 * 1024;
 const SUBMISSIONS_RATE_WINDOW_MS = 60 * 60 * 1000;
 const SUBMISSIONS_RATE_MAX = 1000;
 const SUBMISSION_CATALOG_INDEX = new WeakMap();
@@ -1169,6 +1405,7 @@ function parseSubmissionLink(value, explicitCode, knownKeys) {
   let fingerprint = '';
   let text = '';
   let kind = '';
+  let size = null;
   if (/^ed2k:\/\//i.test(link)) {
     const parts = link.split('|');
     if (
@@ -1184,6 +1421,7 @@ function parseSubmissionLink(value, explicitCode, knownKeys) {
     fingerprint = 'ed2k:' + String(parts[4]).toLowerCase();
     text = parts[2];
     kind = 'ed2k';
+    size = Number(parts[3]);
   } else if (/^magnet:\?/i.test(link)) {
     let params;
     try {
@@ -1198,6 +1436,8 @@ function parseSubmissionLink(value, explicitCode, knownKeys) {
     fingerprint = 'magnet:' + hex;
     text = params.get('dn') || '';
     kind = 'magnet';
+    const xl = Number(params.get('xl'));
+    if (Number.isFinite(xl) && xl > 0) size = Math.floor(xl);
   } else {
     return null;
   }
@@ -1206,7 +1446,7 @@ function parseSubmissionLink(value, explicitCode, knownKeys) {
   if (explicitRaw && !explicit) return null;
   const code = explicit || pickSubmissionCode(text, knownKeys);
   if (!code) return null;
-  return { link, code, codeKey: submissionCodeKey(code), fingerprint, kind };
+  return { link, code, codeKey: submissionCodeKey(code), fingerprint, kind, size };
 }
 
 function submissionCatalogIndex(catalog) {
@@ -1329,6 +1569,7 @@ async function handleSubmissions(method, url, request, env, body) {
   const knownKeys = catalogIndex ? catalogIndex.codeKeys : null;
 
   const unrecognized = [];
+  const tooSmall = [];
   const ids = [];
   const seen = new Map();
   const createdRecords = [];
@@ -1357,6 +1598,10 @@ async function handleSubmissions(method, url, request, env, body) {
     const parsed = parseSubmissionLink(display, explicit, knownKeys);
     if (!parsed) {
       reject();
+      continue;
+    }
+    if (parsed.size != null && parsed.size < SUBMISSIONS_MIN_BYTES) {
+      tooSmall.push(str(display, 500));
       continue;
     }
 
@@ -1461,26 +1706,104 @@ async function handleSubmissions(method, url, request, env, body) {
 
   return {
     status: 200,
-    data: { approved: 0, queued, known, unrecognized, ids },
+    data: { approved: 0, queued, known, unrecognized, too_small: tooSmall, ids },
   };
+}
+
+function suggestionLooksJunk(text) {
+  const compact = String(text || "").replace(/\s+/g, "");
+  const chars = Array.from(compact);
+  if (chars.length < 2) return true;
+  if (!/[A-Za-z0-9\u0080-\uFFFF]/.test(compact)) return true;
+  const distinct = new Set(chars).size;
+  if (chars.length >= 4 && distinct <= 1) return true;
+  if (chars.length >= 8 && distinct / chars.length < 0.08) return true;
+  return false;
 }
 
 async function handleSuggestions(method, url, request, env, body) {
   const KV = env && env.LTX_KV;
   if (url.pathname === '/api/suggestions' && method === 'POST') {
     const b = body || {};
-    const text = str(b.body || b.message || b.content, 2000);
-    if (!text) return { status: 400, data: { reason: 'empty' } };
+    if (b.hp != null && String(b.hp).trim() !== '') {
+      return { status: 403, data: { error: '当前无法提交反馈', reason: 'blocked' } };
+    }
+    const text = String(b.body ?? b.message ?? b.content ?? '').trim();
+    if (!text) return { status: 400, data: { error: '请输入建议或反馈内容', reason: 'empty' } };
+    if (suggestionLooksJunk(text)) {
+      return { status: 400, data: { error: '请输入有意义的建议内容', reason: 'junk' } };
+    }
+    if (Array.from(text).length > 500) {
+      return { status: 400, data: { error: '最多 500 字', reason: 'tooLong', max: 500 } };
+    }
+    const clientLabel = str(b.client, 128) || 'anon';
+    const clientBucket = clientLabel !== 'anon' ? clientLabel : 'ip:' + clientIpOf(request);
+    const now = Date.now();
+    const COOLDOWN_MS = 15000;
+    const RATE_WINDOW_MS = 10 * 60 * 1000;
+    const RATE_MAX = 5;
+    const DUP_WINDOW_MS = 10 * 60 * 1000;
+    let stateKey = '';
+    let pendingState = null;
+    if (KV) {
+      stateKey = 'sug:state:' + (await sha256b64(clientBucket));
+      let state = null;
+      try { state = await KV.get(stateKey, 'json'); } catch (_) {}
+      if (!state || typeof state !== 'object') state = {};
+      const lastAt = Number(state.lastAt) || 0;
+      const left = COOLDOWN_MS - (now - lastAt);
+      if (lastAt && left > 0) {
+        return {
+          status: 429,
+          data: { error: '提交太快了，请稍后再试', reason: 'cooldown', retry_after: Math.max(1, Math.ceil(left / 1000)) },
+        };
+      }
+      const recent = (Array.isArray(state.recent) ? state.recent : [])
+        .map(Number)
+        .filter((t) => Number.isFinite(t) && t <= now && now - t < RATE_WINDOW_MS)
+        .sort((a, b) => a - b);
+      if (recent.length >= RATE_MAX) {
+        const oldest = recent[Math.max(0, recent.length - RATE_MAX)];
+        return {
+          status: 429,
+          data: {
+            error: '提交过于频繁，请稍后再试',
+            reason: 'rate',
+            retry_after: Math.max(1, Math.ceil((oldest + RATE_WINDOW_MS - now) / 1000)),
+          },
+        };
+      }
+      const seen = (Array.isArray(state.hashes) ? state.hashes : [])
+        .filter((x) => x && typeof x.h === 'string' && Number.isFinite(Number(x.at)) && now - Number(x.at) < DUP_WINDOW_MS);
+      const contentHash = await sha256b64(text);
+      if (seen.some((x) => x.h === contentHash)) {
+        return { status: 409, data: { error: '已收到相同建议，感谢反馈', reason: 'dup' } };
+      }
+      pendingState = {
+        lastAt: now,
+        recent: [...recent, now],
+        hashes: [...seen, { h: contentHash, at: now }].slice(-20),
+      };
+    }
     const id = Date.now();
     const item = {
       id,
       kind: str(b.kind || b.type, 40) || 'suggestion',
       body: text,
-      client: str(b.client, 128) || 'anon',
+      client: clientLabel,
       status: 'new',
       created_at: new Date().toISOString(),
     };
-    if (KV) await KV.put('feedback:' + id, JSON.stringify(item));
+    if (KV) {
+      try {
+        await kvPut(KV, 'feedback:' + id, JSON.stringify(item));
+        if (pendingState) {
+          await kvPut(KV, stateKey, JSON.stringify(pendingState), { expirationTtl: 3600 });
+        }
+      } catch (e) {
+        return { status: 503, data: { error: '提交失败，请稍后再试', reason: 'storage' } };
+      }
+    }
     return { status: 200, data: { ok: true, id } };
   }
   return null;
@@ -1747,15 +2070,33 @@ async function handleContributionAdmin(method, url, env, body) {
       const updated = await adjustUserContribution(env, authorUid, delta);
       if (!updated) return { status: 404, data: { error: '用户不存在', reason: 'notFound' } };
     }
+    let compensation = null;
+    if (kind === 'feedback' && action === 'accept' && record.code) {
+      try {
+        compensation = await grantFeedbackCompensation(env, record.code);
+      } catch (e) {
+        if (delta && authorUid) {
+          try { await adjustUserContribution(env, authorUid, invertContributionDelta(delta)); } catch (_) {}
+        }
+        throw e;
+      }
+    }
     record.status = kind === 'submission'
       ? (action === 'approve' ? 'approved' : 'rejected')
       : (action === 'accept' ? 'accepted' : 'rejected');
     record.reviewed_at = new Date().toISOString();
     if (action === 'reject' && authorUid && record.creditApplied === true) record.creditRefunded = true;
     if (kind === 'submission' && action === 'approve' && authorUid) record.creditApplied = true;
+    if (compensation && compensation.granted && compensation.granted.length) {
+      record.monthlyBonusCompensated = compensation.granted.length;
+      record.monthlyBonusCompensatedAt = new Date().toISOString();
+    }
     try {
       await kvPut(KV, key, JSON.stringify(record));
     } catch (e) {
+      if (compensation && compensation.rollback) {
+        try { await compensation.rollback(); } catch (_) {}
+      }
       if (delta && authorUid) {
         try { await adjustUserContribution(env, authorUid, invertContributionDelta(delta)); } catch (_) {}
       }
@@ -1822,6 +2163,8 @@ const LIST_EDIT_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 const LIST_SCORE_MIN_ITEMS = 10;
 const LIST_SCORE_BASE = 2;
 const LIST_SCORE_LIKE = 0.5;
+const LIST_SCORE_MAX_LISTS = 15;
+const LIST_SCORE_DAILY_LISTS = 2;
 
 function randChars(alphabet, len) {
   const bytes = crypto.getRandomValues(new Uint8Array(len));
@@ -1993,6 +2336,38 @@ function listScoreTarget(rec) {
   return Math.round((LIST_SCORE_BASE + likes * LIST_SCORE_LIKE) * 10) / 10;
 }
 
+// A user may have at most 15 reward-scoring public lists, with at most two new
+// lists entering the program per UTC+8 day.  Once a list has entered the
+// program its slot is kept even if the list is hidden or deleted, so a slot
+// cannot be recycled to collect the base award more than 15 times.  Lists
+// that qualified before this cap existed stay in the program.
+function listRewardAllowed(user, rec, qualifies) {
+  if (!user.listReward || typeof user.listReward !== 'object' || Array.isArray(user.listReward)) {
+    user.listReward = {};
+  }
+  const reward = user.listReward;
+  if (!reward.lists || typeof reward.lists !== 'object' || Array.isArray(reward.lists)) reward.lists = {};
+  if (typeof reward.day !== 'string') reward.day = '';
+  reward.dayCount = Math.max(0, Math.floor(Number(reward.dayCount) || 0));
+  if (reward.lists[rec.id]) return true;
+  if (rec.rewardVersion === 2 && (Number(rec.rewardTotal) || 0) > 0) {
+    reward.lists[rec.id] = { at: Number(rec.createdAt) || 0, day: 'legacy' };
+    return true;
+  }
+  if (!qualifies) return false;
+  const today = commentScoreDay(Date.now());
+  if (reward.day !== today) {
+    reward.day = today;
+    reward.dayCount = 0;
+  }
+  if (Object.keys(reward.lists).length >= LIST_SCORE_MAX_LISTS || reward.dayCount >= LIST_SCORE_DAILY_LISTS) {
+    return false;
+  }
+  reward.lists[rec.id] = { at: Date.now(), day: today };
+  reward.dayCount += 1;
+  return true;
+}
+
 // Bring a list's contribution award in line with its current visibility,
 // item count and unique likes.  The list stores the amount already settled in
 // rewardTotal so every reward/deduction is applied at most once.
@@ -2017,7 +2392,12 @@ async function reconcileListScore(env, rec, opts) {
     }
     prior = 0;
   }
-  const target = opts && opts.deleted ? 0 : listScoreTarget(rec);
+  const qualifies = !(opts && opts.deleted) &&
+    rec.visibility === 'public' &&
+    Array.isArray(rec.items) &&
+    rec.items.length >= LIST_SCORE_MIN_ITEMS;
+  const allowed = listRewardAllowed(user, rec, qualifies);
+  const target = opts && opts.deleted ? 0 : (allowed ? listScoreTarget(rec) : 0);
   delta = Math.round((delta + target - prior) * 10) / 10;
   if (delta) {
     const score = Number(user.contribution.score) || 0;
@@ -2493,9 +2873,21 @@ async function writeUser(env, user) {
   }
 }
 
-// Nickname uniqueness is indexed by name:<sha256>, while a scan over existing
-// users covers nicknames that were saved before this index was introduced.
+// Nickname uniqueness is indexed by name:<sha256>. Login and recovery
+// backfill missing entries for accounts that predate this index; profile
+// saves never scan all users because that exhausts Worker operations.
 // Returns null only when the account KV binding is unavailable.
+async function backfillNicknameIndex(env, user) {
+  const KV = env && env.LTX_KV;
+  if (!KV || !user) return;
+  const name = str(user.displayName, 80).trim();
+  if (!name) return;
+  try {
+    const key = 'name:' + (await sha256b64(name));
+    if (!(await KV.get(key))) await KV.put(key, user.uid);
+  } catch (_) {}
+}
+
 async function findNicknameOwner(env, name, key) {
   const KV = env && env.LTX_KV;
   if (!KV) return null;
@@ -2503,26 +2895,12 @@ async function findNicknameOwner(env, name, key) {
   if (indexed) {
     const indexedUser = await readUser(env, indexed);
     if (indexedUser && str(indexedUser.displayName, 80).trim() === name) return String(indexed);
-    await KV.delete(key);
+    try { await KV.delete(key); } catch (_) {}
   }
-  let cursor = '';
-  do {
-    const opts = { prefix: 'user:' };
-    if (cursor) opts.cursor = cursor;
-    const page = await KV.list(opts);
-    for (const entry of page.keys || []) {
-      const uid = String(entry.name || '').slice(5);
-      if (!uid) continue;
-      const existing = await KV.get(entry.name, 'json');
-      if (existing && str(existing.displayName, 80).trim() === name) {
-        const owner = String(existing.uid || uid);
-        await KV.put(key, owner);
-        return owner;
-      }
-    }
-    if (page.list_complete || !page.cursor || page.cursor === cursor) break;
-    cursor = page.cursor;
-  } while (cursor);
+  // Nicknames are stored in the per-name index.  Do not fall back to a full
+  // scan of every user record: that costs one KV read per account and makes
+  // a profile update fail once the user collection grows past the Worker
+  // operation limit.
   return '';
 }
 
@@ -2599,12 +2977,19 @@ async function revokeOtherSessions(env, user, keepSid) {
 
 function contributionOf(user, today) {
   const c = (user && user.contribution) || {};
+  const score = Number(c.score) || 0;
+  const level = quotaTierForScore(score);
+  const storedFloor = Math.max(1, Math.min(6, Math.floor(Number(c.levelFloor) || 0)));
   return {
-    score: Number(c.score) || 0,
+    score,
+    level,
+    levelFloor: Math.max(level, storedFloor),
     submissions: Number(c.submissions) || 0,
     feedback: Number(c.feedback) || 0,
     approvedSubmissions: Number(c.approvedSubmissions) || 0,
     acceptedFeedback: Number(c.acceptedFeedback) || 0,
+    submissionDownloads: Number(c.submissionDownloads) || 0,
+    submissionDownloadPoints: Number(c.submissionDownloadPoints) || 0,
     checkins: Number(c.checkins) || 0,
     checkedInToday: c.lastCheckin === today,
   };
@@ -2631,6 +3016,7 @@ function authPayload(user) {
     userId: user.uid,
     email: user.email || '',
     displayName: user.displayName || '',
+    blocked: !!user.blocked,
     hasSyncCode: !!user.hasSyncCode,
     recoveryRotatedAt: Number(user.recoveryRotatedAt) || 0,
     contribution: contributionOf(user, new Date().toISOString().slice(0, 10)),
@@ -2839,8 +3225,201 @@ function quotaMonthInfo(nowMs) {
   const t = new Date(nowMs + 8 * 3600 * 1000);
   const y = t.getUTCFullYear();
   const m = t.getUTCMonth();
+  const pad = (n) => String(n).padStart(2, '0');
+  const month = y + '-' + pad(m + 1);
   const resetAt = Date.UTC(y, m + 1, 1, 0, 0, 0) - 8 * 3600 * 1000;
-  return { resetAt };
+  return { month, resetAt };
+}
+
+function monthlyBonusPublic(state) {
+  const limit = Math.max(0, Math.floor(Number(state && state.limit) || 0));
+  const used = Math.max(
+    0,
+    Math.min(limit, Math.floor(Number(state && state.used) || 0))
+  );
+  return {
+    limit,
+    remaining: limit - used,
+    used,
+    resetAt: (state && state.resetAt) || quotaMonthInfo(Date.now()).resetAt,
+  };
+}
+
+async function readMonthlyBonusState(env, uid, nowMs = Date.now()) {
+  const info = quotaMonthInfo(nowMs);
+  const base = { month: info.month, resetAt: info.resetAt, limit: 0, used: 0 };
+  const KV = env && env.LTX_KV;
+  if (!uid || !KV) return base;
+  try {
+    const raw = await KV.get('bonus:' + info.month + ':u:' + uid, 'json');
+    if (raw && typeof raw === 'object') {
+      const limit = Math.max(0, Math.floor(Number(raw.limit) || 0));
+      const used = Math.max(0, Math.min(limit, Math.floor(Number(raw.used) || 0)));
+      base.limit = limit;
+      base.used = used;
+    }
+  } catch (_) {}
+  return base;
+}
+
+async function writeMonthlyBonusState(env, uid, monthly) {
+  const KV = env && env.LTX_KV;
+  if (!uid || !KV) return false;
+  await kvPut(
+    KV,
+    'bonus:' + monthly.month + ':u:' + uid,
+    JSON.stringify({ month: monthly.month, limit: monthly.limit, used: monthly.used }),
+    { expirationTtl: 40 * 86400 }
+  );
+  return true;
+}
+
+async function grantMonthlyBonus(env, uid, count, nowMs = Date.now()) {
+  const current = await readMonthlyBonusState(env, uid, nowMs);
+  const next = Object.assign({}, current, {
+    limit: current.limit + Math.max(0, Math.floor(Number(count) || 0)),
+  });
+  await writeMonthlyBonusState(env, uid, next);
+  return next;
+}
+
+// Keep claim records in a small number of reverse-index buckets.  A batch
+// claim may contain up to 120 new codes, so one key per code/user would exceed
+// the Worker subrequest limit.  Eight buckets cap the extra work at 8 reads +
+// 8 writes for the largest batch while letting feedback review find claimants
+// with a single bucket read.  The record is also used to prevent the same
+// claim from being compensated more than once.
+const CLAIM_BUCKET_COUNT = 8;
+
+function claimBucketIndex(code) {
+  let h = 0;
+  const s = String(code || '').toUpperCase();
+  for (let i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) >>> 0;
+  return h % CLAIM_BUCKET_COUNT;
+}
+
+async function readClaimBucket(KV, index) {
+  const raw = await KV.get('claimbk:' + index, 'json');
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+}
+
+async function writeClaimBucket(KV, index, bucket) {
+  await kvPut(KV, 'claimbk:' + index, JSON.stringify(bucket || {}));
+}
+
+async function recordClaimHistory(env, uid, codes, day) {
+  const KV = env && env.LTX_KV;
+  if (!KV || !uid || !Array.isArray(codes) || !codes.length || !day) return;
+  const groups = new Map();
+  for (const code of codes) {
+    const c = String(code || '').toUpperCase();
+    if (!c) continue;
+    const idx = claimBucketIndex(c);
+    if (!groups.has(idx)) groups.set(idx, []);
+    groups.get(idx).push(c);
+  }
+  for (const [idx, list] of groups.entries()) {
+    try {
+      const bucket = await readClaimBucket(KV, idx);
+      let changed = false;
+      for (const code of list) {
+        const entry = bucket[code] && typeof bucket[code] === 'object' ? bucket[code] : {};
+        const days = Array.isArray(entry[uid])
+          ? entry[uid].filter((d) => typeof d === 'string')
+          : [];
+        if (!days.includes(day)) {
+          days.push(day);
+          days.sort();
+          entry[uid] = days;
+          bucket[code] = entry;
+          changed = true;
+        }
+      }
+      if (changed) await writeClaimBucket(KV, idx, bucket);
+    } catch (_) {
+      // Claim logging must never block handing out a successfully paid link.
+    }
+  }
+}
+
+async function removeClaimHistory(env, uid, codes, day) {
+  const KV = env && env.LTX_KV;
+  if (!KV || !uid || !Array.isArray(codes) || !codes.length || !day) return;
+  const groups = new Map();
+  for (const code of codes) {
+    const c = String(code || '').toUpperCase();
+    if (!c) continue;
+    const idx = claimBucketIndex(c);
+    if (!groups.has(idx)) groups.set(idx, []);
+    groups.get(idx).push(c);
+  }
+  for (const [idx, list] of groups.entries()) {
+    try {
+      const bucket = await readClaimBucket(KV, idx);
+      let changed = false;
+      for (const code of list) {
+        const entry = bucket[code];
+        if (!entry || typeof entry !== 'object') continue;
+        if (!Array.isArray(entry[uid])) continue;
+        const days = entry[uid].filter((d) => d !== day);
+        if (days.length === entry[uid].length) continue;
+        if (days.length) entry[uid] = days;
+        else delete entry[uid];
+        if (Object.keys(entry).length) bucket[code] = entry;
+        else delete bucket[code];
+        changed = true;
+      }
+      if (changed) await writeClaimBucket(KV, idx, bucket);
+    } catch (_) {
+      // Best-effort cleanup; the quota refund has already been persisted.
+    }
+  }
+}
+
+async function grantFeedbackCompensation(env, code, nowMs = Date.now()) {
+  const KV = env && env.LTX_KV;
+  const c = String(code || '').toUpperCase();
+  if (!KV || !c) return { granted: [], rollback: async () => {} };
+  const idx = claimBucketIndex(c);
+  const bucket = await readClaimBucket(KV, idx);
+  const entry = bucket[c];
+  if (!entry || typeof entry !== 'object') return { granted: [], rollback: async () => {} };
+  const uids = Object.keys(entry).filter(
+    (uid) => Array.isArray(entry[uid]) && entry[uid].length > 0
+  );
+  if (!uids.length) return { granted: [], rollback: async () => {} };
+  const originalEntry = JSON.parse(JSON.stringify(entry));
+  const changed = [];
+  try {
+    for (const uid of uids) {
+      const before = await readMonthlyBonusState(env, uid, nowMs);
+      const after = Object.assign({}, before, {
+        limit: Math.max(0, Math.floor(Number(before.limit) || 0)) + 1,
+      });
+      await writeMonthlyBonusState(env, uid, after);
+      changed.push({ uid, before });
+    }
+    delete bucket[c];
+    await writeClaimBucket(KV, idx, bucket);
+  } catch (e) {
+    for (const item of changed.reverse()) {
+      try { await writeMonthlyBonusState(env, item.uid, item.before); } catch (_) {}
+    }
+    throw e;
+  }
+  return {
+    granted: uids.slice(),
+    rollback: async () => {
+      for (const item of changed.slice().reverse()) {
+        try { await writeMonthlyBonusState(env, item.uid, item.before); } catch (_) {}
+      }
+      try {
+        const current = await readClaimBucket(KV, idx);
+        if (!current[c] || typeof current[c] !== 'object') current[c] = originalEntry;
+        await writeClaimBucket(KV, idx, current);
+      } catch (_) {}
+    },
+  };
 }
 
 async function readQuotaState(request, env, user = null) {
@@ -2851,15 +3430,36 @@ async function readQuotaState(request, env, user = null) {
   const tier = uid ? accountQuotaTier(user) : 0;
   const key = 'claimq:' + day + ':' + (uid ? 'u:' + uid : ip);
   let codes = [];
+  let bonusCodes = [];
   const KV = env && env.LTX_KV;
   if (KV) {
     try {
       const raw = await KV.get(key, 'json');
       if (Array.isArray(raw)) codes = raw.filter((x) => typeof x === 'string');
-      else if (raw && Array.isArray(raw.codes)) codes = raw.codes.filter((x) => typeof x === 'string');
+      else if (raw && typeof raw === 'object') {
+        if (Array.isArray(raw.codes)) codes = raw.codes.filter((x) => typeof x === 'string');
+        if (Array.isArray(raw.bonusCodes)) {
+          bonusCodes = raw.bonusCodes.filter((x) => typeof x === 'string');
+        }
+      }
     } catch (_) {}
   }
-  return { key, day, resetAt, ip, uid, tier, limit: quotaLimitForTier(tier), codes };
+  codes = Array.from(new Set(codes));
+  const codeSet = new Set(codes);
+  bonusCodes = Array.from(new Set(bonusCodes.filter((x) => codeSet.has(x))));
+  const monthlyBonus = await readMonthlyBonusState(env, uid, now);
+  return {
+    key,
+    day,
+    resetAt,
+    ip,
+    uid,
+    tier,
+    limit: quotaLimitForTier(tier),
+    codes,
+    bonusCodes,
+    monthlyBonus,
+  };
 }
 
 function quotaPublic(state, used) {
@@ -2867,6 +3467,9 @@ function quotaPublic(state, used) {
   const tier = Number.isFinite(Number(state.tier)) ? Number(state.tier) : 0;
   const limit = state.limit === null ? null : (Number.isFinite(Number(state.limit)) ? Number(state.limit) : 60);
   const month = quotaMonthInfo(Date.now());
+  const monthlyBonus = monthlyBonusPublic(
+    state && state.monthlyBonus ? state.monthlyBonus : { limit: 0, used: 0, resetAt: month.resetAt }
+  );
   return {
     tier,
     used: n,
@@ -2874,17 +3477,13 @@ function quotaPublic(state, used) {
     remaining: limit === null ? null : Math.max(0, limit - n),
     day: state.day,
     resetAt: state.resetAt,
-    // The 2026-12-30 original client renders this optional block in the
-    // profile quota panel and adds its remaining value to dailyQuotaExceeded
-    // messages.  Resource-removal compensation is not available in this
-    // file-backed catalogue, so the contract is kept with a zero balance.
-    monthlyBonus: { limit: 0, remaining: 0, used: 0, resetAt: month.resetAt },
+    monthlyBonus,
   };
 }
 
 async function currentQuota(request, env, user = null) {
   const st = await readQuotaState(request, env, user);
-  return quotaPublic(st, st.codes.length);
+  return quotaPublic(st, st.codes.length - st.bonusCodes.length);
 }
 
 async function makeReleaseToken(request, day, codes, user = null) {
@@ -3003,6 +3602,7 @@ async function handleAuth(method, url, request, env, body, ctx) {
         userId: user.uid,
         email: user.email || '',
         displayName: user.displayName || '',
+        blocked: !!user.blocked,
         hasSyncCode: !!user.hasSyncCode,
         recoveryRotatedAt: Number(user.recoveryRotatedAt) || 0,
         sessions,
@@ -3068,6 +3668,7 @@ async function handleAuth(method, url, request, env, body, ctx) {
       ok = hash === rec.pwHash;
     } catch (_) {}
     if (!ok) return { status: 401, data: { error: '邮箱或密码错误', reason: 'invalidCredentials' } };
+    await backfillNicknameIndex(env, rec);
     const sess = await createSession(env, rec, request, url);
     setCookie(sess.token, 2592000);
     return { status: 200, data: authPayload(rec) };
@@ -3241,6 +3842,7 @@ async function handleAuth(method, url, request, env, body, ctx) {
     } catch (_) {}
     const rec = uid ? await readUser(env, uid) : null;
     if (!rec) return { status: 401, data: { error: '恢复码无效', reason: 'invalidSyncCode' } };
+    await backfillNicknameIndex(env, rec);
     const sess = await createSession(env, rec, request, url);
     setCookie(sess.token, 2592000);
     return { status: 200, data: Object.assign(authPayload(rec), { mergedIntoCurrent: false }) };
@@ -3394,7 +3996,7 @@ async function dispatch(method, url, request, env, body, ctx) {
   }
 
   if (path === '/api/announcement' && method === 'GET') {
-    return { status: 200, data: { announcement: null } };
+    return { status: 200, data: { announcement: ACTIVE_ANNOUNCEMENT } };
   }
 
   if (path === '/api/feedback/link-status' && method === 'GET') {
@@ -3432,11 +4034,46 @@ async function dispatch(method, url, request, env, body, ctx) {
     const allowed = new Set((claims.c || []).map((c) => String(c).toUpperCase()));
     const drop = new Set(codes.filter((c) => allowed.has(c)));
     const before = qstate.codes.length;
+    const beforeDailyUsed = before - qstate.bonusCodes.length;
     const kept = qstate.codes.filter((c) => !drop.has(c));
+    const keptBonusCodes = qstate.bonusCodes.filter((c) => !drop.has(c));
     const released = before - kept.length;
+    const bonusRefund = qstate.bonusCodes.filter((c) => drop.has(c)).length;
+    const nextMonthlyBonus = bonusRefund > 0
+      ? Object.assign({}, qstate.monthlyBonus, {
+          used: Math.max(0, (Number(qstate.monthlyBonus.used) || 0) - bonusRefund),
+        })
+      : qstate.monthlyBonus;
     if (KV && released > 0) {
       try {
-        await kvPut(KV, qstate.key, JSON.stringify(kept), { expirationTtl: 172800 });
+        await kvPut(
+          KV,
+          qstate.key,
+          JSON.stringify({ codes: kept, bonusCodes: keptBonusCodes }),
+          { expirationTtl: 172800 }
+        );
+        if (bonusRefund > 0) {
+          try {
+            await writeMonthlyBonusState(env, qstate.uid, nextMonthlyBonus);
+          } catch (_) {
+            try {
+              await kvPut(
+                KV,
+                qstate.key,
+                JSON.stringify({ codes: qstate.codes, bonusCodes: qstate.bonusCodes }),
+                { expirationTtl: 172800 }
+              );
+            } catch (_) {}
+            return {
+              status: 503,
+              data: {
+                error: '服务暂不可用，请稍后重试',
+                reason: 'storage',
+                quota: quotaPublic(qstate, beforeDailyUsed),
+              },
+            };
+          }
+        }
       } catch (_) {
         // Report storage failure rather than claiming a refund that was not
         // persisted.  The client will keep its previous quota display.
@@ -3445,14 +4082,30 @@ async function dispatch(method, url, request, env, body, ctx) {
           data: {
             error: '服务暂不可用，请稍后重试',
             reason: 'storage',
-            quota: quotaPublic(qstate, before),
+            quota: quotaPublic(qstate, beforeDailyUsed),
           },
         };
       }
     }
+    const releasedCodes = codes.filter((c) => drop.has(c));
+    if (releaseUser && releaseUser.uid && released > 0) {
+      await removeClaimHistory(env, releaseUser.uid, releasedCodes, qstate.day);
+    }
     return {
       status: 200,
-      data: { ok: true, released, codes: codes.filter((c) => drop.has(c)), quota: quotaPublic(qstate, kept.length) },
+      data: {
+        ok: true,
+        released,
+        codes: releasedCodes,
+        quota: quotaPublic(
+          Object.assign({}, qstate, {
+            codes: kept,
+            bonusCodes: keptBonusCodes,
+            monthlyBonus: nextMonthlyBonus,
+          }),
+          kept.length - keptBonusCodes.length
+        ),
+      },
     };
   }
 
@@ -3506,6 +4159,25 @@ async function dispatch(method, url, request, env, body, ctx) {
       return { status: 200, data: { ok: true, status: 'ok', data: { backend: 'pages-functions' } } };
     }
     return { status: 200, data: { ok: true, version: 'v4.6.0' } };
+  }
+
+  if (path === '/api/v2/monthly-bonus/grant' && method === 'POST') {
+    const uid = str(body && body.uid, 128);
+    const count = Number(body && body.count);
+    if (!uid || !Number.isInteger(count) || count < 1 || count > 1000) {
+      return { status: 400, data: { error: '参数无效', reason: 'invalidGrant' } };
+    }
+    if (!env || !env.LTX_KV) {
+      return { status: 503, data: { error: '服务暂不可用，请稍后重试', reason: 'storage' } };
+    }
+    const target = await readUser(env, uid);
+    if (!target) return { status: 404, data: { error: '用户不存在', reason: 'notFound' } };
+    try {
+      const next = await grantMonthlyBonus(env, uid, count);
+      return { status: 200, data: { ok: true, uid, count, monthlyBonus: monthlyBonusPublic(next) } };
+    } catch (_) {
+      return { status: 503, data: { error: '服务暂不可用，请稍后重试', reason: 'storage' } };
+    }
   }
 
   if (path.startsWith('/api/v2/')) {
