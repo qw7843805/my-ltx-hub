@@ -53,6 +53,7 @@ SOURCES = [
     {"name": "largeface", "url": "https://raw.githubusercontent.com/LargeFace/jasna-ltx/main/data/movies.json", "full": True},
     {"name": "silent1214", "url": "https://raw.githubusercontent.com/silent1214/jasna-ltx-mirror/main/data/movies.json", "full": True},
     {"name": "qw7843805", "url": "https://raw.githubusercontent.com/qw7843805/my-ltx-hub/main/data/movies.json", "full": True},
+    {"name": "msinc", "url": "https://raw.githubusercontent.com/msinc1228/my-ltx-hub/main/data/movies.json", "full": True},
     # Metadata-only mirrors: only fill EMPTY fields of existing works. They
     # never add items or links, because their catalogue includes non-LTX works.
     {"name": "violxzw", "url": "https://raw.githubusercontent.com/violxzw/ltx-hub/main/data/movies.json", "full": True, "metadata_only": True},
