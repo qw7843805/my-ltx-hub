@@ -27,14 +27,17 @@ import {
   getShell,
 } from './_lib/ssr.js';
 
-const HTML_CACHE = 'public, max-age=60, s-maxage=180, stale-while-revalidate=600';
+// 成功 SSR 页面尽量交给 CDN 边缘缓存，减少回源到 Worker 吃 CPU。
+const HTML_CACHE = 'public, max-age=300, s-maxage=600, stale-while-revalidate=1200';
+// 404 页面短缓存，避免新番号在边缘长时间被判为不存在。
+const NOTFOUND_CACHE = 'public, max-age=30, s-maxage=60, stale-while-revalidate=120';
 
-function htmlResponse(body, status = 200, method = 'GET') {
+function htmlResponse(body, status = 200, method = 'GET', cache = HTML_CACHE) {
   return new Response(method === 'HEAD' ? null : body, {
     status,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': HTML_CACHE,
+      'Cache-Control': cache,
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'strict-origin-when-cross-origin',
     },
@@ -237,7 +240,7 @@ export async function onRequest(context) {
     } catch (_) {}
     code = code.trim().toUpperCase();
     if (!/^[0-9A-Z][0-9A-Z._-]{0,63}$/.test(code)) {
-      return htmlResponse(renderNotFound({ origin }), 404, method);
+      return htmlResponse(renderNotFound({ origin }), 404, method, NOTFOUND_CACHE);
     }
     const catalog = await loadCatalog(env, request);
     const found = findItem(catalog, code);
@@ -250,7 +253,7 @@ export async function onRequest(context) {
       env,
       request,
     });
-    return htmlResponse(res.html, res.status, method);
+    return htmlResponse(res.html, res.status, method, res.status === 200 ? HTML_CACHE : NOTFOUND_CACHE);
   }
 
   // ---- / ----

@@ -33,11 +33,32 @@ async function tryFetch(url, opts) {
   }
 }
 
-export async function onRequestGet({ request }) {
+const CACHE_TTL = 3600;
+
+function cacheKey(q) {
+  let h = 0;
+  for (let i = 0; i < q.length; i++) h = (h * 31 + q.charCodeAt(i)) | 0;
+  return 'xsearch:' + (h >>> 0) + ':' + encodeURIComponent(q.slice(0, 40));
+}
+
+export async function onRequestGet({ request, env }) {
   const u = new URL(request.url);
   const q = (u.searchParams.get('q') || '').trim();
   const n = Math.min(40, parseInt(u.searchParams.get('n') || '20', 10));
   if (!q) return json({ ok: false, error: 'missing q' }, 400);
+
+  const KV = env && env.LTX_KV;
+  const key = KV ? cacheKey(q) : null;
+
+  // 命中 KV 缓存时直接返回，避免每次实时串行打多个外部搜索引擎。
+  if (key) {
+    try {
+      const hit = await KV.get(key, 'json');
+      if (hit && Array.isArray(hit.ids)) {
+        return json({ ...hit, cached: true }, 200, 3600);
+      }
+    } catch (_) {}
+  }
 
   const ids = [];
   const seen = new Set();
@@ -97,18 +118,26 @@ export async function onRequestGet({ request }) {
     report.push({ e: 'mojeek', s: r.status, n: got });
   }
 
-  return json({
+  const result = {
     ok: true, q, count: ids.length, ids: ids.slice(0, n),
     engines: report,
-  });
+  };
+
+  if (key) {
+    try {
+      await KV.put(key, JSON.stringify(result), { expirationTtl: CACHE_TTL });
+    } catch (_) {}
+  }
+
+  return json(result, 200, CACHE_TTL);
 }
 
-function json(obj, status = 200) {
+function json(obj, status = 200, cacheAge = 0) {
   return new Response(JSON.stringify(obj), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
+      'Cache-Control': cacheAge > 0 ? `public, max-age=${cacheAge}` : 'no-store',
       'Access-Control-Allow-Origin': '*',
     },
   });
